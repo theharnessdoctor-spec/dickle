@@ -139,7 +139,7 @@
         visibility: hidden;
       }
       .pip.on { visibility: visible; }
-      .die.rolling { animation: tumble .16s linear infinite; }
+      .die.rolling { animation: tumble .16s linear infinite; cursor: pointer; }
       .die.rolling.d2 { animation-delay: .06s; animation-direction: reverse; }
       @keyframes tumble {
         0%   { transform: rotate(0deg) translateY(0) scale(1); }
@@ -484,6 +484,7 @@
           saveGame();
         }
         turnLine.addEventListener("click", function () {
+          if (rolling) return; // the roll is in the air — it can't be passed yet
           var pending = autoPendingPlayer();
           if (pending) { flashCard(pending); return; } // the roll is held until the nickel comes off
           advanceTurn();
@@ -579,17 +580,27 @@
           src.start(when, Math.random() * 0.3);
           src.stop(when + 0.1);
         }
+        var rattleTimer = null;
         function playRattle() {
+          // The rattle keeps going while the dice tumble, until the
+          // player stops them.
           if (!audioCtx) return;
-          var t0 = audioCtx.currentTime + 0.02;
-          var n = 11;
-          for (var i = 0; i < n; i++) {
-            var t = t0 + i * 0.062 + Math.random() * 0.018;
-            clack(t, 0.16 + Math.random() * 0.14, 1500 + Math.random() * 1600);
-          }
+          stopRattle();
+          var tick = function () {
+            clack(audioCtx.currentTime + 0.01, 0.16 + Math.random() * 0.14, 1500 + Math.random() * 1600);
+          };
+          tick();
+          rattleTimer = setInterval(tick, 70);
+        }
+        function stopRattle() {
+          if (rattleTimer) { clearInterval(rattleTimer); rattleTimer = null; }
+        }
+        function playLanding() {
+          if (!audioCtx) return;
           // two heavier knocks as the dice land
-          clack(t0 + 0.72, 0.3, 900 + Math.random() * 300);
-          clack(t0 + 0.79, 0.24, 800 + Math.random() * 300);
+          var t0 = audioCtx.currentTime + 0.02;
+          clack(t0, 0.3, 900 + Math.random() * 300);
+          clack(t0 + 0.07, 0.24, 800 + Math.random() * 300);
         }
 
         /* ---------------- Winning fanfare (WebAudio, synthesized) ---------------- */
@@ -633,66 +644,80 @@
         var rollBtn = document.getElementById("rollBtn");
         var rolling = false;
         var flashTimer = null;
+        var spinTimer = null;
 
         function rnd() { return 1 + Math.floor(Math.random() * 6); }
 
-        rollBtn.addEventListener("click", function () {
-          if (rolling) return;
+        function startRoll() {
           var pending = autoPendingPlayer();
           if (pending) { flashCard(pending); return; } // no new roll until the nickel comes off
           rolling = true;
-          rollBtn.disabled = true;
+          rollBtn.textContent = "Stop";
           ensureAudio();
           playRattle();
           flash.classList.remove("show");
           totalLine.textContent = "Rolling…";
           die1.classList.add("rolling");
           die2.classList.add("rolling");
-          var spin = setInterval(function () {
+          spinTimer = setInterval(function () {
             setFace(die1, rnd());
             setFace(die2, rnd());
           }, 90);
-          setTimeout(function () {
-            clearInterval(spin);
-            var a = rnd(), b = rnd();
-            setFace(die1, a);
-            setFace(die2, b);
-            die1.classList.remove("rolling");
-            die2.classList.remove("rolling");
-            var total = a + b;
-            totalLine.innerHTML = "Rolled <span class=\"total-num\">" + total + "</span>";
-            var holdRoll = false;
-            if (total === 7) {
-              flash.classList.add("show");
-              if (flashTimer) clearTimeout(flashTimer);
-              flashTimer = setTimeout(function () { flash.classList.remove("show"); }, 2600);
-              // A 7 starts the penalty by itself for the roller, but his
-              // count does NOT go up yet — it goes up when he takes the
-              // nickel off. On an empty card there is nothing to take
-              // off, so it goes up right away as he pays the pot.
-              var roller = players.length ? players[Math.min(turnIdx, players.length - 1)] : null;
-              if (roller) {
-                if (coveredCount(roller) > 0) {
-                  roller.awaitingRemoval = true;
-                  autoPendingId = roller.id;
-                  autoPendingCounted = false;
-                  showMsg(roller, "Rolled 7 — take one nickel off.");
-                  flashCard(roller);
-                  holdRoll = true; // the roll passes left only after he takes it off
-                } else {
-                  roller.used += 1;
-                  showMsg(roller, "Rolled 7 — pay a nickel into the pot. 🪙");
-                }
-                refreshDickeledButtons();
-                updateCardBits(roller);
-                checkWinner();
+          // Nothing is saved while the dice tumble: closing the page now
+          // brings back the game exactly as it was before the roll.
+        }
+
+        function stopRoll() {
+          if (!rolling) return;
+          rolling = false;
+          if (spinTimer) { clearInterval(spinTimer); spinTimer = null; }
+          stopRattle();
+          rollBtn.textContent = "🎲 Roll";
+          // The result is decided now, as the dice come to rest.
+          var a = rnd(), b = rnd();
+          setFace(die1, a);
+          setFace(die2, b);
+          die1.classList.remove("rolling");
+          die2.classList.remove("rolling");
+          playLanding();
+          var total = a + b;
+          totalLine.innerHTML = "Rolled <span class=\"total-num\">" + total + "</span>";
+          var holdRoll = false;
+          if (total === 7) {
+            flash.classList.add("show");
+            if (flashTimer) clearTimeout(flashTimer);
+            flashTimer = setTimeout(function () { flash.classList.remove("show"); }, 2600);
+            // A 7 starts the penalty by itself for the roller, but his
+            // count does NOT go up yet — it goes up when he takes the
+            // nickel off. On an empty card there is nothing to take
+            // off, so it goes up right away as he pays the pot.
+            var roller = players.length ? players[Math.min(turnIdx, players.length - 1)] : null;
+            if (roller) {
+              if (coveredCount(roller) > 0) {
+                roller.awaitingRemoval = true;
+                autoPendingId = roller.id;
+                autoPendingCounted = false;
+                showMsg(roller, "Rolled 7 — take one nickel off.");
+                flashCard(roller);
+                holdRoll = true; // the roll passes left only after he takes it off
+              } else {
+                roller.used += 1;
+                showMsg(roller, "Rolled 7 — pay a nickel into the pot. 🪙");
               }
+              refreshDickeledButtons();
+              updateCardBits(roller);
+              checkWinner();
             }
-            rolling = false;
-            rollBtn.disabled = false;
-            if (!holdRoll) advanceTurn(); // the roll passes to the next player on the left
-          }, 780);
+          }
+          if (!holdRoll) advanceTurn(); // the roll passes to the next player on the left
+        }
+
+        rollBtn.addEventListener("click", function () {
+          if (rolling) stopRoll();
+          else startRoll();
         });
+        die1.addEventListener("click", stopRoll);
+        die2.addEventListener("click", stopRoll);
 
         /* ---------------- Players & cards ---------------- */
         function coveredCount(p) {
@@ -759,6 +784,7 @@
           b.setAttribute("aria-label", "Square " + n);
           b.innerHTML = "<span class=\"num\">" + n + "</span><span class=\"coin\">5¢</span>";
           b.addEventListener("click", function () {
+            if (rolling) return; // the roll hasn't landed yet
             if (autoPendingId === p.id) {
               // Rolled 7: only taking one of his own nickels off counts —
               // taps on his uncovered squares do nothing.
@@ -817,6 +843,7 @@
           rm.textContent = "✕";
           rm.setAttribute("aria-label", "Remove " + p.name);
           rm.addEventListener("click", function () {
+            if (rolling) return;
             var idx = players.indexOf(p);
             if (autoPendingId === p.id) { autoPendingId = null; autoPendingCounted = false; }
             players = players.filter(function (x) { return x !== p; });
@@ -891,6 +918,7 @@
 
         document.getElementById("addForm").addEventListener("submit", function (e) {
           e.preventDefault();
+          if (rolling) return;
           var name = nameInput.value.trim();
           if (!name) { nameInput.focus(); return; }
           var p = { id: nextId++, name: name, covered: {}, used: 0, awaitingRemoval: false, msg: "", el: null };
@@ -1038,6 +1066,7 @@
 
         /* ---------------- New game ---------------- */
         document.getElementById("newGameBtn").addEventListener("click", function () {
+          if (rolling) return;
           autoPendingId = null;
           autoPendingCounted = false;
           refreshDickeledButtons();
